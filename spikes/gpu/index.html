@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Chromoton GPU spike</title>
+    <style>
+      body {
+        margin: 0;
+        background: #111;
+        color: #eee;
+        font: 14px/1.5 system-ui;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      form {
+        position: fixed;
+        top: 12px;
+        left: 12px;
+        width: 270px;
+        padding: 14px;
+        background: #111d;
+        border-radius: 10px;
+        display: grid;
+        gap: 10px;
+      }
+      label {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      pre {
+        margin: 0;
+        white-space: pre-wrap;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <form onsubmit="return false">
+      <label
+        >Grid
+        <select id="grid">
+          <option>240x135</option>
+          <option selected>640x360</option>
+          <option>1280x720</option>
+          <option>1920x1080</option>
+        </select>
+      </label>
+      <label
+        >Generations per second
+        <select id="rate">
+          <option selected>10</option>
+          <option>30</option>
+          <option>60</option>
+          <option>240</option>
+        </select>
+      </label>
+      <label
+        >Moving disc (image mode) <input type="checkbox" id="disc"
+      /></label>
+      <label
+        >Judge mates by my target <input type="checkbox" id="mine"
+      /></label>
+      <button type="button" id="swap">Swap a color</button>
+      <button type="button" id="bench">Benchmark all grids</button>
+      <button type="button" id="verify">Verify against CPU</button>
+      <pre id="log"></pre>
+    </form>
+    <script type="module">
+      import { createGpuSim } from './shader.js'
+      import { createReference } from './reference.js'
+
+      const $ = (id) => document.getElementById(id)
+      const canvas = document.querySelector('canvas')
+      const gl = canvas.getContext('webgl2', { antialias: false })
+      if (!gl) {
+        $('log').textContent = 'WebGL2 is not available in this browser.'
+        throw new Error('no webgl2')
+      }
+      const rgb = (r, g, b) => (r | (g << 8) | (b << 16)) >>> 0
+      const dark = rgb(13, 13, 13)
+      const light = rgb(242, 242, 242)
+      const targets = [rgb(230, 60, 40), rgb(20, 90, 160), rgb(240, 200, 90)]
+      let W, H, sim
+      let busy = false
+
+      const discMap = (w, h, cx) =>
+        Uint32Array.from({ length: w * h }, (_, i) =>
+          Math.hypot((i % w) - cx, ((i / w) | 0) - h / 2) < h * 0.3
+            ? light
+            : dark
+        )
+
+      function reset() {
+        sim?.dispose()
+        ;[W, H] = $('grid').value.split('x').map(Number)
+        sim = createGpuSim(gl, {
+          width: W,
+          height: H,
+          seed: (Math.random() * 1e9) | 0,
+        })
+        sim.setTargets(targets)
+        sim.setJudge($('mine').checked ? 'mine' : 'theirs')
+      }
+      $('grid').onchange = reset
+      $('mine').onchange = () =>
+        sim.setJudge($('mine').checked ? 'mine' : 'theirs')
+      $('disc').onchange = () => {
+        if (!$('disc').checked) sim.setTargetMap(null)
+      }
+      $('swap').onclick = () => {
+        targets[(Math.random() * 3) | 0] = rgb(
+          ...[0, 0, 0].map(() => Math.random() * 256)
+        )
+        sim.setTargets(targets)
+      }
+
+      function benchmark() {
+        const info = gl.getExtension('WEBGL_debug_renderer_info')
+        const lines = [
+          info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'GPU',
+        ]
+        for (const [w, h] of [
+          [240, 135],
+          [640, 360],
+          [1280, 720],
+          [1920, 1080],
+        ]) {
+          const s = createGpuSim(gl, { width: w, height: h })
+          s.setTargets(targets)
+          s.step(5)
+          s.finish()
+          // Grow the batch until it is long enough to time reliably.
+          let count = 5
+          let ms = 0
+          for (;;) {
+            const t = performance.now()
+            s.step(count)
+            s.finish()
+            ms = performance.now() - t
+            if (ms > 200 || count > 20000) break
+            count *= 2
+          }
+          lines.push(`${w}x${h}: ${(ms / count).toFixed(3)} ms/generation`)
+          s.dispose()
+        }
+        return lines.join('\n')
+      }
+
+      // Every bit of every cell, against the CPU reference.
+      function verify(steps = 60) {
+        const w = 97
+        const h = 61
+        for (const map of [false, true])
+          for (const judge of map ? ['theirs', 'mine'] : ['theirs']) {
+            const gpu = createGpuSim(gl, {
+              width: w,
+              height: h,
+              seed: 42,
+              mutationRate: 0.05,
+            })
+            const cpu = createReference({
+              width: w,
+              height: h,
+              seed: 42,
+              mutationRate: 0.05,
+              judge,
+            })
+            gpu.setJudge(judge)
+            for (const s of [gpu, cpu]) {
+              s.setTargets(targets)
+              if (map) s.setTargetMap(discMap(w, h, 40))
+            }
+            for (let i = 1; i <= steps; i++) {
+              gpu.step()
+              cpu.step()
+              const a = gpu.readState()
+              const b = cpu.state()
+              const bad = a.findIndex((v, k) => v !== b[k])
+              if (bad >= 0)
+                return `MISMATCH map=${map} judge=${judge} generation ${i} word ${bad}`
+            }
+            gpu.dispose()
+          }
+        return `Identical to CPU: 3 modes x ${steps} generations`
+      }
+
+      function run(fn) {
+        busy = true
+        $('log').textContent = 'Running…'
+        setTimeout(() => {
+          $('log').textContent = fn()
+          busy = false
+        }, 50)
+      }
+      $('bench').onclick = () => run(benchmark)
+      $('verify').onclick = () => run(verify)
+      window.spike = { verify, benchmark, glError: () => gl.getError() }
+
+      reset()
+      let last = performance.now()
+      let owed = 0
+      requestAnimationFrame(function frame(now) {
+        requestAnimationFrame(frame)
+        if (busy) return
+        owed = Math.min(owed + ((now - last) * $('rate').value) / 1000, 16)
+        last = now
+        const width = innerWidth * devicePixelRatio
+        const height = innerHeight * devicePixelRatio
+        if (canvas.width !== (width | 0) || canvas.height !== (height | 0)) {
+          canvas.width = width
+          canvas.height = height
+        }
+        const count = owed | 0
+        if (count > 0) {
+          owed -= count
+          if ($('disc').checked)
+            sim.setTargetMap(
+              discMap(W, H, W * (0.5 + 0.25 * Math.sin(now / 3000)))
+            )
+          sim.step(count)
+        }
+        sim.draw()
+      })
+    </script>
+  </body>
+</html>

@@ -4,6 +4,8 @@ This file tracks active and upcoming work on this project. Update it as tasks ar
 
 ## In Progress
 
+- **GPU engine exploration** (branch `explore/gpu-algorithm`) — options, measurements and a WebGL2 spike: **[docs/gpu-options.md](docs/gpu-options.md)**. Shipping engine untouched. Dropping the mating cap makes the algorithm fully parallel with near-identical results. **Next:** benchmark `spikes/gpu/index.html` on real hardware, then pick an option.
+
 - **Hybrid variation (`src/cinema/hybrid/`)** — depth drives a configurable environment gradient, people take their own configurable target color on top. Design and rationale: **[docs/hybrid-pipeline.md](docs/hybrid-pipeline.md)**.
 
   **Step 1 done** — both preprocessing scripts written and verified on a 20s slice of the VOB. `preprocess-depth.py` is forked from depth-map's (which stays frozen) with `--out-width` and `--start` added; `preprocess-people.py` is new, running Mask2Former Swin-L. Verified against the contract the engine will rely on: both assets 640x360 @ 25fps with matching frame counts, the mask 99.99% within 32 of a rail after h264 (19 ambiguous px/frame, all on silhouette edges, against a threshold of 128), mean dancer coverage 27.2% with **0 of 500 frames empty** — the DETR-based segments asset had 21.3% and 6% empty. Person pixels read +47.4 luma nearer than the frame median, confirming the two videos are in register. Caught in passing: PIL's `mode="F"` reads float32, so downscaling the float64 array the depth EMAs produce yields all-NaN — the cast is load-bearing and commented as such.
