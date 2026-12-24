@@ -7,7 +7,7 @@ import { performance } from 'node:perf_hooks'
 import { createReference } from './reference.js'
 
 const engineSource = fs.readFileSync(
-  new URL('../../chromoton.js', import.meta.url),
+  new URL('./cpu-engine.js', import.meta.url),
   'utf8'
 )
 const rgb = (r, g, b) => r | (g << 8) | (b << 16)

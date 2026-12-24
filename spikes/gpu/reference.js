@@ -1,6 +1,6 @@
 // CPU reference for the GPU candidates: every rule here reads only the previous
 // generation, so each cell can be computed independently (one shader
-// invocation per cell). shader.js ports the 'free' rule and must match it bit for bit.
+// invocation per cell). chromoton-gpu.js ports the 'free' rule and must match it bit for bit.
 //
 // A cell is 4 x u32. The engine's 24 genes only ever express 5 bits each, so
 // they are stored as five 24-bit planes:

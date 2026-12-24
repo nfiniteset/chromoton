@@ -3,31 +3,32 @@
 // methods/config keys with defaults that preserve existing behavior when
 // unset; don't repurpose or change the meaning of an existing one, or older
 // variations built against this file will silently change behavior.
+//
+// The simulation itself runs on the GPU (chromoton-gpu.js). This file owns timing,
+// settings and image mode's measurements, and nothing here touches a cell.
+import { createGpuSim, forgetPrograms } from './chromoton-gpu.js'
+
 window.chromoton = (function () {
   var el
-  var PRIME_INC = 457
-  var NEIGHBOR_DX = new Int8Array([-1, 1, 1, -1, 0, 0, 1, -1])
-  var NEIGHBOR_DY = new Int8Array([-1, 1, -1, 1, -1, 1, 0, 0])
-  var NUMBER_OF_GENES = 24
-  var MAX_MATES = 3 // maximum number of times a chromoton can breed
-  var MUTATION_RATE = 0.002 // likelyhood that a mutation will occur
-  var xDim = 240 // dimensions of arrays in x direction
-  var yDim = 1 // dimensions of arrays in y direction
+  var mutationRate = 0.002 // likelihood that a mutation will occur
+  var xDim = 240 // dimensions of the grid in x direction
+  var yDim = 1 // dimensions of the grid in y direction
 
-  // Population is stored Struct-of-Arrays style (flat typed arrays, one slot
-  // per cell at index y*xDim+x) instead of arrays of JS objects. This keeps
-  // the hot per-step loop free of object/property overhead and nested-array
-  // indirection. getPopulation() reconstructs the old per-object shape for
-  // external consumers, since that's called on a slow UI-polling cadence,
-  // not from the simulation loop.
-  var population // current generation buffer
-  var populationNext // scratch buffer for the generation being computed
+  var sim = null // the population; null until there is a canvas to run on
+  var canvas = null
+  var gl = null
+  var needsDraw = false
   var targetColors = [] // array of target colors
   var rafId
-  var lastStepTime = 0
+  var lastFrameTime = 0
+  var owed = 0 // generations due but not yet run
   var stepInterval = 100 // ms between steps (~10fps)
-  var imageData
   var grayscale = false // display-only toggle; simulation state is unaffected
+
+  // The page reads colors back (panel contrast, percentages, strategies) from a small
+  // copy of the grid that is refreshed at this rate, never from the grid itself.
+  var SNAPSHOT_INTERVAL_MS = 100
+  var lastSnapshot = 0
 
   // Image mode: each cell pursues one of two target colors depending on
   // whether it falls on a black or white pixel of a source image, instead of
@@ -36,7 +37,12 @@ window.chromoton = (function () {
   var imageSourceData = null // last ImageData-like {width, height, data} applied
   var imageColors = null // { black: {red,green,blue}, white: {red,green,blue} }
   var imageThreshold = 128 // luma cutoff separating "black" from "white" pixels
-  var lastImageMask = null // most recent 0/1 mask from sampleImageMask, kept for auto-dim measurement
+  var imageDirty = false // the source image needs uploading
+  var targetsDirty = false // the cells' targets need recomputing from it
+
+  // Auto-threshold and auto-dim measure the image on the CPU. They only need
+  // proportions, so they look at no more than this many cells across.
+  var MEASURE_WIDTH = 256
 
   // Indexed image mode: the black/white path above is a single luma cutoff,
   // so a source can only ever say "target A" or "target B". Indexed mode
@@ -111,202 +117,143 @@ window.chromoton = (function () {
   var AGITATE_INTERVAL_JITTER_MS = 200 // +/- randomness added to the interval
   var nextAgitateTick = 0
 
-  // Fast inline PRNG (xorshift32) for the breeding crossover mask. Math.random()
-  // was measured to cost ~25% of total step time at large grid sizes because
-  // breedInto draws from it up to 24 times per breeding cell, and nearly every
-  // cell breeds every step. xorshift32 avoids the per-call engine overhead and
-  // lets us draw one 32-bit word and slice it into four 8-bit gene masks.
-  var rngState = (Date.now() ^ 0x9e3779b9) >>> 0 || 1
-  function nextRandom32() {
-    var x = rngState
-    x ^= x << 13
-    x ^= x >>> 17
-    x ^= x << 5
-    rngState = x >>> 0
-    return rngState
-  }
+  // Create the simulation once there is a canvas, or replace it after a resize.
+  // Returns null where it can't run.
+  function ensureSim() {
+    var current = el && el.getElementsByClassName('chromotons')[0]
+    if (!current) return null
+    if (canvas !== current) attach(current)
+    if (!gl || gl.isContextLost()) return null
+    if (sim) return sim
 
-  // Allocate a struct-of-arrays buffer for `size` cells.
-  function makeBuffer(size) {
-    return {
-      red: new Uint8Array(size),
-      green: new Uint8Array(size),
-      blue: new Uint8Array(size),
-      deviance: new Int32Array(size),
-      breedTimes: new Uint8Array(size),
-      parentX: new Int16Array(size),
-      parentY: new Int16Array(size),
-      chromosome: new Uint8Array(size * NUMBER_OF_GENES),
-      targetActive: new Uint8Array(size),
-      targetR: new Uint8Array(size),
-      targetG: new Uint8Array(size),
-      targetB: new Uint8Array(size),
-    }
-  }
-
-  function writeChromosomeAt(buf, idx, src) {
-    var base = idx * NUMBER_OF_GENES
-    for (var i = 0; i < NUMBER_OF_GENES; i++) buf.chromosome[base + i] = src[i]
-  }
-
-  // Decode chromosome into RGB + deviance for cell `idx`, mutating buf in-place.
-  function applyChromosomeAt(buf, idx) {
-    var red = 0
-    var green = 0
-    var blue = 0
-    var base = idx * NUMBER_OF_GENES
-    var chromosome = buf.chromosome
-
-    for (var i = 0; i < NUMBER_OF_GENES; i++) {
-      var gene = chromosome[base + i] & 0x1f
-      var colorVal = gene >> 3
-      var multiplier = gene & 0x7
-      var value = 1 << multiplier
-
-      if (colorVal === 1) red += value
-      else if (colorVal === 2) green += value
-      else if (colorVal === 3) blue += value
-    }
-
-    red = red > 255 ? 255 : red
-    green = green > 255 ? 255 : green
-    blue = blue > 255 ? 255 : blue
-    buf.red[idx] = red
-    buf.green[idx] = green
-    buf.blue[idx] = blue
-
-    if (buf.targetActive[idx]) {
-      // Image mode: this cell has a single fixed target color (chosen by
-      // which pixel of the source image it overlaps), so deviance is a
-      // straight distance to that one target rather than a min over many.
-      var tdr = red - buf.targetR[idx]
-      var tdg = green - buf.targetG[idx]
-      var tdb = blue - buf.targetB[idx]
-      buf.deviance[idx] =
-        (tdr < 0 ? -tdr : tdr) + (tdg < 0 ? -tdg : tdg) + (tdb < 0 ? -tdb : tdb)
-    } else {
-      // Calculate deviance against all target colors and use the minimum
-      var minDeviance = 0x7fffffff
-      var numTargets = targetColors.length
-      for (var t = 0; t < numTargets; t++) {
-        var target = targetColors[t]
-        var dr = red - target.red
-        var dg = green - target.green
-        var db = blue - target.blue
-
-        var deviation =
-          (dr < 0 ? -dr : dr) + (dg < 0 ? -dg : dg) + (db < 0 ? -db : db)
-
-        if (deviation < minDeviance) {
-          minDeviance = deviation
-        }
+    var limit = gl.getParameter(gl.MAX_TEXTURE_SIZE)
+    var fit = Math.min(1, limit / Math.max(xDim, yDim))
+    var width = Math.max(1, Math.floor(xDim * fit))
+    var height = Math.max(1, Math.floor(yDim * fit))
+    try {
+      sim = createGpuSim(gl, {
+        width: width,
+        height: height,
+        seed: (Math.random() * 4294967296) >>> 0,
+        mutationRate: mutationRate,
+      })
+    } catch (error) {
+      if (!gl.isContextLost()) {
+        gl = null
+        showUnsupported(error)
       }
-      buf.deviance[idx] = minDeviance
+      return null
     }
-    buf.breedTimes[idx] = 0
+    // A mate is judged by how well it suits the cell choosing it, not the cell it
+    // sits on. That only differs in image mode, where it keeps silhouettes clean.
+    sim.setJudge('mine')
+    if (targetColors.length) sim.setTargets(targetColors)
+    imageDirty = targetsDirty = imageModeEnabled
+    canvas.width = width
+    canvas.height = height
+    needsDraw = true
+    return sim
   }
 
-  // Write offspring of curBuf[motherIdx] x curBuf[fatherIdx] into nextBuf[idx].
-  // Target fields aren't touched here — target belongs to the grid position,
-  // not the chromosome, and is kept in sync by applyImageTargetsToPopulation.
-  function breedIntoAt(nextBuf, idx, curBuf, motherIdx, fatherIdx) {
-    var nc = nextBuf.chromosome
-    var cc = curBuf.chromosome
-    var base = idx * NUMBER_OF_GENES
-    var mBase = motherIdx * NUMBER_OF_GENES
-    var fBase = fatherIdx * NUMBER_OF_GENES
-
-    var word = 0
-    for (var i = 0; i < NUMBER_OF_GENES; i++) {
-      if ((i & 3) === 0) word = nextRandom32()
-      var mask = word & 0xff
-      word >>>= 8
-      nc[base + i] = (cc[mBase + i] & mask) | (cc[fBase + i] & ~mask)
+  function attach(next) {
+    canvas = next
+    sim = null
+    gl = canvas.getContext('webgl2', {
+      alpha: false,
+      antialias: false,
+      depth: false,
+      powerPreference: 'high-performance',
+    })
+    if (!gl) {
+      showUnsupported()
+      return
     }
-
-    // determine if a mutation should occur
-    if (nextRandom32() / 4294967296 < MUTATION_RATE) {
-      var gi = nextRandom32() % NUMBER_OF_GENES
-      nc[base + gi] ^= 1 << (nextRandom32() % 7)
-    }
-    applyChromosomeAt(nextBuf, idx)
+    var ownContext = gl
+    canvas.addEventListener('webglcontextlost', function (event) {
+      event.preventDefault() // allows it to be restored
+      if (gl === ownContext) sim = null
+    })
+    canvas.addEventListener('webglcontextrestored', function () {
+      forgetPrograms(ownContext)
+    })
   }
 
-  // Copy curBuf[srcIdx]'s chromosome into nextBuf[idx] and recalculate.
-  function cloneIntoAt(nextBuf, idx, curBuf, srcIdx) {
-    var nc = nextBuf.chromosome
-    var cc = curBuf.chromosome
-    var base = idx * NUMBER_OF_GENES
-    var sBase = srcIdx * NUMBER_OF_GENES
-    for (var i = 0; i < NUMBER_OF_GENES; i++) nc[base + i] = cc[sBase + i]
-    applyChromosomeAt(nextBuf, idx)
-  }
-
-  // Render one pixel per cell into a reused ImageData buffer. CSS width:100% scales
-  // the canvas to fit the container, so the cell count drives resolution, not pixel size.
-  function render(buf) {
-    var canvas = el.getElementsByClassName('chromotons')[0]
-    var ctx = canvas.getContext('2d', { willReadFrequently: true })
-    if (!imageData) {
-      canvas.width = xDim
-      canvas.height = yDim
-      imageData = ctx.createImageData(xDim, yDim)
-    }
-    var data = imageData.data
-    var size = xDim * yDim
-    var red = buf.red
-    var green = buf.green
-    var blue = buf.blue
-    for (var idx = 0; idx < size; idx++) {
-      var base = idx * 4
-      if (grayscale) {
-        var gray = (red[idx] * 77 + green[idx] * 150 + blue[idx] * 29) >> 8
-        data[base] = gray
-        data[base + 1] = gray
-        data[base + 2] = gray
-      } else {
-        data[base] = red[idx]
-        data[base + 1] = green[idx]
-        data[base + 2] = blue[idx]
-      }
-      data[base + 3] = 255
-    }
-    ctx.putImageData(imageData, 0, 0)
+  function showUnsupported(error) {
+    console.error('Chromoton needs WebGL2', error || '')
+    var message = document.createElement('p')
+    message.textContent =
+      'Chromoton needs WebGL2, which this browser or graphics card doesn’t offer.'
+    message.style.cssText =
+      'position:absolute;inset:0;margin:auto;height:3em;text-align:center;color:#eee'
+    el.style.background = '#282828'
+    canvas.style.visibility = 'hidden'
+    el.appendChild(message)
   }
 
   // Actual measured step cadence (as opposed to the configured target
-  // stepInterval) — tracks a small rolling window of step() timestamps so
+  // stepInterval) — tracks a small rolling window of loop() timestamps so
   // the fps reading reflects reality when the sim can't keep up.
+  // Several generations can share one frame, so each sample carries a running total.
   var fpsSamples = []
-  var FPS_SAMPLE_WINDOW = 10
+  var FPS_WINDOW_MS = 1000
+  var totalSteps = 0
 
-  function recordFpsSample(timestamp) {
-    fpsSamples.push(timestamp)
-    if (fpsSamples.length > FPS_SAMPLE_WINDOW) fpsSamples.shift()
+  function recordFpsSample(timestamp, count) {
+    totalSteps += count
+    fpsSamples.push({ time: timestamp, steps: totalSteps })
+    while (
+      fpsSamples.length > 2 &&
+      timestamp - fpsSamples[0].time > FPS_WINDOW_MS
+    )
+      fpsSamples.shift()
   }
 
   function getFps() {
     if (fpsSamples.length < 2) return 0
-    var elapsed = fpsSamples[fpsSamples.length - 1] - fpsSamples[0]
-    if (elapsed <= 0) return 0
-    return ((fpsSamples.length - 1) * 1000) / elapsed
+    var first = fpsSamples[0]
+    var last = fpsSamples[fpsSamples.length - 1]
+    if (last.time <= first.time) return 0
+    return ((last.steps - first.steps) * 1000) / (last.time - first.time)
   }
 
-  // Use requestAnimationFrame with a timestamp gate to maintain ~10fps cadence.
-  // rAF automatically pauses when the tab is hidden, saving CPU.
+  // Each display frame runs however many generations have come due, so the rate can
+  // exceed the display's. When the GPU can't keep up the shortfall is dropped rather
+  // than queued. rAF automatically pauses when the tab is hidden.
   function loop(timestamp) {
-    if (timestamp - lastStepTime >= stepInterval) {
-      step(timestamp)
-      lastStepTime = timestamp
-      recordFpsSample(timestamp)
-    }
     rafId = requestAnimationFrame(loop)
+    if (!ensureSim()) return
+
+    if (lastFrameTime) owed += (timestamp - lastFrameTime) / stepInterval
+    lastFrameTime = timestamp
+
+    var budget = sim.budget(timestamp)
+    // Frame times jitter, so a generation that is nearly due counts as due.
+    // Otherwise 60 per second on a 60Hz display alternates between 0 and 2.
+    var count = Math.min(Math.floor(owed + 0.1), budget)
+    owed = Math.min(owed - count, Math.max(1, budget))
+
+    if (count > 0) {
+      measureAutoDim(timestamp)
+      agitateTargetColor(timestamp)
+      if (targetsDirty) uploadImageTargets()
+      sim.step(count)
+      recordFpsSample(timestamp, count)
+      needsDraw = true
+    }
+    if (needsDraw) {
+      sim.draw(grayscale)
+      needsDraw = false
+    }
+    if (count > 0) sim.submitted(timestamp, count)
+    if (sim.poll(timestamp - lastSnapshot >= SNAPSHOT_INTERVAL_MS))
+      lastSnapshot = timestamp
   }
 
   function startSimulation(element) {
     el = element
     cancelAnimationFrame(rafId)
-    lastStepTime = 0
+    lastFrameTime = 0
+    owed = 1
     fpsSamples = []
     rafId = requestAnimationFrame(loop)
   }
@@ -315,138 +262,24 @@ window.chromoton = (function () {
     cancelAnimationFrame(rafId)
   }
 
-  function step(timestamp) {
-    var size = xDim * yDim // dimensions of array
-    var index = 0 // index of current chromoton
-    var subIndex = 0 // index moded into range of array (== flat cell index)
-    var deviance = 1 << 30 // deviance of current mate
-    var x = 0 // x position of current chromoton
-    var y = 0 // y position of current chromoton
-    var lowIdx = -1 // flat index of best mate for chromoton
-    var lowX = 0 // x position of best mate for chromoton
-    var lowY = 0 // y position of best mate for chromoton
-    var testX = 0 // index of potential mate
-    var testY = 0 // index of potential mate
-    var testIdx = 0 // flat index of potential mate
-    var curParentX = 0
-    var curParentY = 0
-    var sequenceIndex = 0 // which direction to begin mate search
-    var cur = population
-    var nxt = populationNext
-
-    // perform a semi-random traversal of population
-    index = (Math.random() * size) | 0
-    for (var i = 0; i < size; i++) {
-      subIndex = index % size
-      y = (subIndex / xDim) | 0
-      x = subIndex - y * xDim
-
-      curParentX = cur.parentX[subIndex]
-      curParentY = cur.parentY[subIndex]
-      deviance = 1 << 30
-      lowIdx = -1
-
-      // loop through potential mates
-      for (var k = 0; k < 8; k++) {
-        var seq = (k + sequenceIndex) & 0x7
-        testX = x + NEIGHBOR_DX[seq]
-        testY = y + NEIGHBOR_DY[seq]
-
-        if (testY >= 0 && testY < yDim && testX >= 0 && testX < xDim) {
-          testIdx = testY * xDim + testX
-
-          // if mate's deviance is too high, don't bother
-          if (
-            cur.deviance[testIdx] < deviance &&
-            cur.breedTimes[testIdx] <= MAX_MATES
-          ) {
-            // make sure chromotons aren't siblings
-            if (
-              (curParentX != testX || curParentY != testY) &&
-              (curParentX != cur.parentX[testIdx] ||
-                curParentY != cur.parentY[testIdx])
-            ) {
-              // this ones an ok mate
-              lowIdx = testIdx
-              lowX = testX
-              lowY = testY
-              deviance = cur.deviance[testIdx]
-            }
-          }
-        }
-      }
-
-      // if mate found, breed into next generation, else clone — no allocation in either path
-      if (lowIdx >= 0) {
-        breedIntoAt(nxt, subIndex, cur, subIndex, lowIdx)
-        nxt.parentX[subIndex] = lowX
-        nxt.parentY[subIndex] = lowY
-        cur.breedTimes[lowIdx] = cur.breedTimes[lowIdx] + 1
-      } else {
-        cloneIntoAt(nxt, subIndex, cur, subIndex)
-        nxt.parentX[subIndex] = x
-        nxt.parentY[subIndex] = y
-      }
-
-      // increment index
-      index += PRIME_INC
-
-      // increment sequenceIndex
-      sequenceIndex++
-    }
-
-    // population mate complete — swap populations
-    population = nxt
-    populationNext = cur
-
-    measureAutoDim(timestamp)
-    agitateTargetColor(timestamp)
-    render(population)
-  }
-
+  // Start over from a uniform population.
   function init() {
-    // initialize defaultChromosome
-    var defaultChromosome = [13, 11, 21, 19, 29, 27]
-    for (var i = defaultChromosome.length; i < NUMBER_OF_GENES; i++)
-      defaultChromosome[i] = 0
-
-    var size = xDim * yDim
-    population = makeBuffer(size)
-    populationNext = makeBuffer(size)
-
-    // create default chromotons in both buffers — both pre-allocated to avoid
-    // per-step allocation
-    for (var y = 0; y < yDim; y++) {
-      for (var x = 0; x < xDim; x++) {
-        var idx = y * xDim + x
-
-        writeChromosomeAt(population, idx, defaultChromosome)
-        applyChromosomeAt(population, idx)
-        // set parent to self (so there won't be inbreeding problems in first step)
-        population.parentX[idx] = x
-        population.parentY[idx] = y
-
-        writeChromosomeAt(populationNext, idx, defaultChromosome)
-        applyChromosomeAt(populationNext, idx)
-        populationNext.parentX[idx] = x
-        populationNext.parentY[idx] = y
-      }
-    }
+    if (sim) sim.dispose()
+    sim = null
   }
 
   // Resize grid — resets population and restarts simulation.
   function configure(params) {
     if (params.width !== undefined) xDim = Math.max(1, params.width | 0)
     if (params.height !== undefined) yDim = Math.max(1, params.height | 0)
-    imageData = null
     init()
-    if (imageModeEnabled) applyImageTargetsToPopulation()
     if (el) startSimulation(el)
   }
 
-  // Live setters — no reinit needed.
+  // Live setters — no reinit needed. Fractions of a millisecond count: 60 per second
+  // is 16.67, not 17.
   function setStepInterval(ms) {
-    stepInterval = Math.max(1, ms | 0)
+    stepInterval = Math.max(1, +ms || 1)
   }
 
   function getStepInterval() {
@@ -454,31 +287,21 @@ window.chromoton = (function () {
   }
 
   function setMutationRate(rate) {
-    MUTATION_RATE = rate
+    mutationRate = rate
+    if (sim) sim.setMutationRate(rate)
   }
 
   // Display-only toggle: swaps rendering between full color and grayscale.
   // Does not touch chromosome/color state, so the simulation is unaffected.
   function setGrayscale(value) {
     grayscale = !!value
-    if (el) render(population)
+    needsDraw = true
   }
 
   function setTargetColors(colors) {
     if (colors && colors.length > 0) {
-      targetColors = colors.map(function (c) {
-        return {
-          red: c.r !== undefined ? c.r : c.red,
-          green: c.g !== undefined ? c.g : c.green,
-          blue: c.b !== undefined ? c.b : c.blue,
-        }
-      })
-
-      // Recalculate deviances for the entire population since target colors changed
-      var size = xDim * yDim
-      for (var idx = 0; idx < size; idx++) {
-        applyChromosomeAt(population, idx)
-      }
+      targetColors = colors.map(normalizeColor)
+      if (sim) sim.setTargets(targetColors)
     }
   }
 
@@ -584,41 +407,53 @@ window.chromoton = (function () {
     }
   }
 
-  // Re-sample the stored image against the current grid and assign each
-  // cell its black/white target, recomputing deviance immediately. Both
-  // double-buffered cells at a grid position share the same target since
-  // the target belongs to the position, not the chromosome.
-  function applyImageTargetsToPopulation() {
-    if (!imageSourceData) return
+  // Something that decides the cells' targets changed. The work happens once, before
+  // the next generation, however many settings changed in between.
+  function invalidateTargets() {
+    targetsDirty = true
+  }
+
+  function measureSize() {
+    var fit = Math.min(1, MEASURE_WIDTH / xDim)
+    return {
+      cols: Math.max(1, Math.round(xDim * fit)),
+      rows: Math.max(1, Math.round(yDim * fit)),
+    }
+  }
+
+  // Hand the source image and its colors to the GPU, which gives every cell its target.
+  function uploadImageTargets() {
+    targetsDirty = false
+    if (!imageModeEnabled || !imageSourceData) return
+    if (imageDirty) {
+      sim.setImage(imageSourceData)
+      if (imagePalette && imageOverlay) sim.setOverlay(imageOverlay.data)
+      imageDirty = false
+    }
     if (imagePalette) {
       applyIndexedImageTargets()
       return
     }
     if (!imageColors) return
-    var mask = sampleImageMask(imageSourceData, xDim, yDim)
-    lastImageMask = mask
-    var black = imageColors.black
+    if (autoThresholdEnabled) measureImageMask()
     var whiteIntensity = 1
     if (autoDimEnabled) whiteIntensity *= autoDimIntensity
     if (agitateEnabled) whiteIntensity *= agitateIntensity
-    var white =
-      whiteIntensity < 1
-        ? dimColor(imageColors.white, whiteIntensity)
-        : imageColors.white
-    var size = xDim * yDim
-    for (var idx = 0; idx < size; idx++) {
-      var target = mask[idx] ? white : black
-      population.targetActive[idx] = 1
-      population.targetR[idx] = target.red
-      population.targetG[idx] = target.green
-      population.targetB[idx] = target.blue
-      populationNext.targetActive[idx] = 1
-      populationNext.targetR[idx] = target.red
-      populationNext.targetG[idx] = target.green
-      populationNext.targetB[idx] = target.blue
-      applyChromosomeAt(population, idx)
-      applyChromosomeAt(populationNext, idx)
-    }
+    sim.applyImage({
+      colors: [
+        imageColors.black,
+        whiteIntensity < 1
+          ? dimColor(imageColors.white, whiteIntensity)
+          : imageColors.white,
+      ],
+      threshold: autoThresholdEnabled ? lastAutoThreshold : imageThreshold,
+    })
+  }
+
+  // The black/white mask at measuring size. Also refreshes lastAutoThreshold.
+  function measureImageMask() {
+    var size = measureSize()
+    return sampleImageMask(imageSourceData, size.cols, size.rows)
   }
 
   // Indexed counterpart to sampleImageMask: same contain-fit downsample and
@@ -700,7 +535,7 @@ window.chromoton = (function () {
     return indices
   }
 
-  // Indexed counterpart to applyImageTargetsToPopulation. Agitate still
+  // Indexed counterpart to uploadImageTargets. Agitate still
   // applies, uniformly across every band so the whole ramp breathes
   // together rather than one band drifting off the others, and across the
   // overlay too. Auto-threshold doesn't: it is defined in terms of a single
@@ -712,9 +547,6 @@ window.chromoton = (function () {
   // stays inert here, as it was before.
   function applyIndexedImageTargets() {
     var bandCount = imagePalette.length
-    var indices = sampleImageIndices(imageSourceData, xDim, yDim, bandCount)
-    lastImageMask = indices
-
     var intensity = agitateEnabled ? agitateIntensity : 1
     var bands = new Array(bandCount + (imageOverlay ? 1 : 0))
     for (var b = 0; b < bandCount; b++) {
@@ -730,20 +562,12 @@ window.chromoton = (function () {
           : imageOverlay.color
     }
 
-    var size = xDim * yDim
-    for (var idx = 0; idx < size; idx++) {
-      var target = bands[indices[idx]]
-      population.targetActive[idx] = 1
-      population.targetR[idx] = target.red
-      population.targetG[idx] = target.green
-      population.targetB[idx] = target.blue
-      populationNext.targetActive[idx] = 1
-      populationNext.targetR[idx] = target.red
-      populationNext.targetG[idx] = target.green
-      populationNext.targetB[idx] = target.blue
-      applyChromosomeAt(population, idx)
-      applyChromosomeAt(populationNext, idx)
-    }
+    sim.applyImage({
+      colors: bands,
+      far: imageDepthFar,
+      near: imageDepthNear,
+      overlayThreshold: imageOverlay ? imageOverlay.threshold : null,
+    })
   }
 
   // Enable image mode: imgData is any {width, height, data} RGBA source
@@ -760,7 +584,8 @@ window.chromoton = (function () {
       white: normalizeColor(colors.white),
     }
     imageModeEnabled = true
-    applyImageTargetsToPopulation()
+    imageDirty = true
+    invalidateTargets()
   }
 
   // Enable indexed image mode: the source's luma is quantized into one band
@@ -797,7 +622,8 @@ window.chromoton = (function () {
           }
         : null
     imageModeEnabled = true
-    applyImageTargetsToPopulation()
+    imageDirty = true
+    invalidateTargets()
   }
 
   // True when indexed image mode is running with an overlay source.
@@ -812,7 +638,7 @@ window.chromoton = (function () {
   function setImageDepthRange(far, near) {
     imageDepthFar = Math.max(0, Math.min(255, far | 0))
     imageDepthNear = Math.max(0, Math.min(255, near | 0))
-    if (imageModeEnabled && imagePalette) applyImageTargetsToPopulation()
+    if (imageModeEnabled && imagePalette) invalidateTargets()
   }
 
   function getImageDepthRange() {
@@ -830,14 +656,7 @@ window.chromoton = (function () {
     imageColors = null
     imagePalette = null
     imageOverlay = null
-    lastImageMask = null
-    var size = xDim * yDim
-    for (var idx = 0; idx < size; idx++) {
-      population.targetActive[idx] = 0
-      populationNext.targetActive[idx] = 0
-      applyChromosomeAt(population, idx)
-      applyChromosomeAt(populationNext, idx)
-    }
+    if (sim) sim.clearImage()
   }
 
   function isImageModeEnabled() {
@@ -849,7 +668,7 @@ window.chromoton = (function () {
   // "black". Re-applies immediately if image mode is active.
   function setImageThreshold(value) {
     imageThreshold = Math.max(0, Math.min(255, value | 0))
-    if (imageModeEnabled) applyImageTargetsToPopulation()
+    if (imageModeEnabled) invalidateTargets()
   }
 
   function getImageThreshold() {
@@ -859,7 +678,7 @@ window.chromoton = (function () {
   // Dynamic contrast, approach A (see autoThresholdEnabled above).
   function setAutoThreshold(enabled) {
     autoThresholdEnabled = !!enabled
-    if (imageModeEnabled) applyImageTargetsToPopulation()
+    if (imageModeEnabled) invalidateTargets()
   }
 
   function isAutoThresholdEnabled() {
@@ -871,7 +690,7 @@ window.chromoton = (function () {
   // active, same as setImageThreshold.
   function setAutoThresholdTargetFraction(value) {
     autoThresholdTargetFraction = Math.max(0, Math.min(1, value))
-    if (imageModeEnabled) applyImageTargetsToPopulation()
+    if (imageModeEnabled) invalidateTargets()
   }
 
   function getAutoThresholdTargetFraction() {
@@ -890,7 +709,7 @@ window.chromoton = (function () {
   function setAutoDim(enabled) {
     autoDimEnabled = !!enabled
     autoDimIntensity = 1
-    if (imageModeEnabled) applyImageTargetsToPopulation()
+    if (imageModeEnabled) invalidateTargets()
   }
 
   function isAutoDimEnabled() {
@@ -903,7 +722,7 @@ window.chromoton = (function () {
   // other live setters.
   function setAutoDimCoverageMax(value) {
     autoDimCoverageMax = Math.max(0, Math.min(1, value))
-    if (imageModeEnabled) applyImageTargetsToPopulation()
+    if (imageModeEnabled) invalidateTargets()
   }
 
   function getAutoDimCoverageMax() {
@@ -924,27 +743,25 @@ window.chromoton = (function () {
   // autoDimCoverageMax] onto an intensity between 1 and
   // AUTO_DIM_MIN_INTENSITY. Throttled independently of stepInterval since
   // it only needs to track the source image, not the sim's per-step state.
-  // Called from step() after each generation's population swap.
+  // Called from loop() before the generations it runs.
   function measureAutoDim(timestamp) {
-    if (!autoDimEnabled || !imageModeEnabled || !lastImageMask) return
+    if (!autoDimEnabled || !imageModeEnabled) return
     // Indexed mode without an overlay has no single "white" to dim, so it
-    // still bails. With one, the overlay *is* that single color, and
-    // lastImageMask holds band indices — cells on the overlay carry the
-    // index one past the last band.
+    // still bails. With one, the overlay *is* that single color, and its
+    // cells carry the index one past the last band.
     if (imagePalette && !imageOverlay) return
     if (timestamp - lastAutoDimMeasure < AUTO_DIM_MEASURE_INTERVAL_MS) return
     lastAutoDimMeasure = timestamp
 
-    var overlayIndex = imagePalette ? imagePalette.length : -1
-    var size = xDim * yDim
+    var overlayIndex = imagePalette ? imagePalette.length : 1
+    var grid = measureSize()
+    var mask = imagePalette
+      ? sampleImageIndices(imageSourceData, grid.cols, grid.rows, overlayIndex)
+      : measureImageMask()
+    var size = mask.length
     var whiteCount = 0
     for (var idx = 0; idx < size; idx++) {
-      if (
-        overlayIndex >= 0
-          ? lastImageMask[idx] === overlayIndex
-          : lastImageMask[idx]
-      )
-        whiteCount++
+      if (mask[idx] === overlayIndex) whiteCount++
     }
     var coverage = size > 0 ? whiteCount / size : 0
     lastAutoDimCoverage = coverage
@@ -953,7 +770,7 @@ window.chromoton = (function () {
     var t = span > 0 ? (coverage - AUTO_DIM_COVERAGE_MIN) / span : 0
     t = t < 0 ? 0 : t > 1 ? 1 : t
     autoDimIntensity = 1 - t * (1 - AUTO_DIM_MIN_INTENSITY)
-    applyImageTargetsToPopulation()
+    invalidateTargets()
   }
 
   // Dynamic contrast, approach C ("agitate" — see agitateEnabled above).
@@ -961,7 +778,7 @@ window.chromoton = (function () {
   function setAgitateTarget(enabled) {
     agitateEnabled = !!enabled
     agitateIntensity = 1
-    if (imageModeEnabled) applyImageTargetsToPopulation()
+    if (imageModeEnabled) invalidateTargets()
   }
 
   function isAgitateTargetEnabled() {
@@ -974,8 +791,7 @@ window.chromoton = (function () {
   // true base color (1), never to the previous tick's result, so it can't
   // drift down and linger there. The interval itself is jittered so the
   // nudges don't land on a mechanically regular beat. No measurement of the
-  // population involved. Called from step() after each generation's
-  // population swap.
+  // population involved. Called from loop() before the generations it runs.
   function agitateTargetColor(timestamp) {
     if (!agitateEnabled || !imageModeEnabled) return
     if (timestamp < nextAgitateTick) return
@@ -987,47 +803,52 @@ window.chromoton = (function () {
     var pick = (Math.random() * 3) | 0 // 0 = dimmer, 1 = unchanged, 2 = brighter
     agitateIntensity =
       pick === 0 ? 1 - AGITATE_STEP : pick === 2 ? 1 + AGITATE_STEP : 1
-    applyImageTargetsToPopulation()
+    invalidateTargets()
   }
 
-  // Reconstructs the pre-SoA per-object population shape for external
-  // consumers (UI polling, strategies). Not called from the simulation
-  // loop, so the per-cell object allocation here is cheap relative to its
-  // ~500ms polling cadence.
+  // The grid's colors for UI polling and strategies. On grids over 256 cells across
+  // this is an even sample of them, so use proportions of the returned xDim * yDim
+  // rather than counts. Up to ~100ms old.
   function getPopulation() {
+    var snapshot = (sim && sim.snapshot()) || {
+      width: 1,
+      height: 1,
+      data: [40, 40, 40, 255], // where every population starts
+    }
     var result = []
-    for (var y = 0; y < yDim; y++) {
+    for (var y = 0, i = 0; y < snapshot.height; y++) {
       var row = []
-      for (var x = 0; x < xDim; x++) {
-        var idx = y * xDim + x
+      for (var x = 0; x < snapshot.width; x++, i += 4) {
         row.push({
-          red: population.red[idx],
-          green: population.green[idx],
-          blue: population.blue[idx],
-          deviance: population.deviance[idx],
-          breedTimes: population.breedTimes[idx],
-          parentX: population.parentX[idx],
-          parentY: population.parentY[idx],
-          target: population.targetActive[idx]
-            ? {
-                red: population.targetR[idx],
-                green: population.targetG[idx],
-                blue: population.targetB[idx],
-              }
-            : null,
-          chromosome: population.chromosome.subarray(
-            idx * NUMBER_OF_GENES,
-            (idx + 1) * NUMBER_OF_GENES
-          ),
+          red: snapshot.data[i],
+          green: snapshot.data[i + 1],
+          blue: snapshot.data[i + 2],
         })
       }
       result.push(row)
     }
-    return {
-      population: result,
-      xDim: xDim,
-      yDim: yDim,
-    }
+    return { population: result, xDim: snapshot.width, yDim: snapshot.height }
+  }
+
+  // The color on screen at a point of the canvas, both 0-1 from the top left. Null
+  // until something has been drawn.
+  function getDisplayedColor(x, y) {
+    var snapshot = sim && sim.snapshot()
+    if (!snapshot) return null
+    var col = Math.max(
+      0,
+      Math.min(snapshot.width - 1, (x * snapshot.width) | 0)
+    )
+    var row = Math.max(
+      0,
+      Math.min(snapshot.height - 1, (y * snapshot.height) | 0)
+    )
+    var i = (row * snapshot.width + col) * 4
+    var r = snapshot.data[i]
+    var g = snapshot.data[i + 1]
+    var b = snapshot.data[i + 2]
+    if (grayscale) r = g = b = (r * 77 + g * 150 + b * 29) >> 8
+    return { r: r, g: g, b: b }
   }
 
   return {
@@ -1042,6 +863,7 @@ window.chromoton = (function () {
     setTargetColors: setTargetColors,
     getTargetColors: getTargetColors,
     getPopulation: getPopulation,
+    getDisplayedColor: getDisplayedColor,
     setImageTargets: setImageTargets,
     setImageTargetsIndexed: setImageTargetsIndexed,
     setImageDepthRange: setImageDepthRange,

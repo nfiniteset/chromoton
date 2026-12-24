@@ -1,7 +1,9 @@
 # Moving the genetic algorithm to the GPU
 
-Exploration, 2026-12-24. The shipping engine is unchanged. A working spike is in
-[spikes/gpu/](../spikes/gpu/).
+Exploration, 2026-12-24. Options 1 and 5 are now the engine on
+`explore/gpu-algorithm`, replacing the CPU one: [chromoton-gpu.js](../chromoton-gpu.js)
+is the simulation and [chromoton.js](../chromoton.js) the same `window.chromoton` API
+around it. "Current engine" below means the CPU engine that is still on `master`.
 
 ## What stands in the way
 
@@ -65,7 +67,7 @@ belongs after a plain port.
 
 ## Measurements
 
-`node spikes/gpu/experiment.mjs` runs the real `chromoton.js` beside each rule.
+`node spikes/gpu/experiment.mjs` runs the CPU engine (`spikes/gpu/cpu-engine.js`) beside each rule.
 160x90 grid, mean of 5 runs.
 
 Free-running, three targets, most-matched color replaced after 200 generations:
@@ -102,8 +104,18 @@ Current engine cost in Node on a 2-core cloud machine (not comparable to a Mac):
 | 480x270 | 62.4 ms  | 49.9 ms           |
 | 640x360 | 128.6 ms | 78.0 ms           |
 
-**There is no GPU timing yet.** The spike was run on a software renderer, which
-proves correctness and says nothing about speed.
+Both engines on an Apple M1 Pro (Chrome 157), milliseconds per generation, measured
+with the spike before the port:
+
+| grid      | CPU engine | GPU  | GPU, new target image every generation |
+| --------- | ---------- | ---- | -------------------------------------- |
+| 240x135   | 10.4       | 0.05 | 0.22                                   |
+| 640x360   | 97.7       | 0.24 | 0.37                                   |
+| 1280x720  | 506        | 1.03 | 1.33                                   |
+| 1920x1080 | 1,245      | 2.38 | 2.7                                    |
+
+GPU times are batched and exclude drawing and video decoding. The CPU engine's include
+the mating cap and preparing pixels.
 
 ## WebGL2 or WebGPU
 
@@ -113,30 +125,29 @@ in turn block the LiDAR variation's `ws://` frames (see
 [live-lidar-input.md](live-lidar-input.md)). Because a cell fits in one texel, the
 WebGL2 version needs no compute shaders. The packing would carry over to WebGPU.
 
-## The spike
+## How the engine works now
 
-- `shader.js`: options 1 and 5 in WebGL2.
-- `reference.js`: the same rule on the CPU, plus options 2-4.
-- `index.html`: run it live, benchmark it, or verify it against the CPU.
+- **Generations per second are independent of the display.** Each display frame runs as
+  many as are due. If the GPU falls behind, the shortfall is dropped, and the readout
+  shows the rate actually reached.
+- **Image mode uploads the source frame** and picks every cell's target in a shader.
+  Auto-threshold and auto-dim still measure on the CPU, at 256 cells across at most.
+- **The page never reads the grid directly.** `getPopulation()` and
+  `getDisplayedColor()` use a copy of at most 256 cells a side, refreshed about ten
+  times a second. Above that size it is a sample, so use proportions, not counts.
+- **Every page uses it**, older cinema variations included. There is no CPU fallback:
+  without WebGL2 the page says so.
+- Cinema still sends at most ten target frames per second (`MIN_APPLY_INTERVAL_MS` in
+  each variation's hook), a limit chosen for the CPU engine.
 
-The shader matched the reference on every bit of every cell for 60 generations in
-each of three modes (global targets, image targets, image targets with option 5).
+## Checking it
 
-`npm run dev`, then open `/spikes/gpu/index.html`. It is not part of the build.
+- `spikes/gpu/index.html` (`npm run dev`, then open `/spikes/gpu/index.html`) runs the
+  shipped shader live, benchmarks it, and compares every bit of every cell with
+  `reference.js`. Run "Verify against CPU" after any shader change.
+- `spikes/gpu/experiment.mjs` compares the options' behaviour in Node.
 
-## What a real port has to cover
-
-- `getPopulation()` feeds the strategies and the percentage readout. Replace it with
-  a count of matches per target, so 230k objects aren't built per call.
-- `sampleCanvasRegion()` asks the sim canvas for a 2D context, which a WebGL
-  canvas can't give. Copy the strip it needs to a small 2D canvas.
-- Frames can be uploaded as textures and sampled in the shader. Auto-threshold
-  needs a histogram, so it can stay on the CPU at first.
-- Handle WebGL context loss, and keep the CPU engine as the fallback.
-- Older cinema variations must keep their look, so make the GPU engine opt-in per
-  variation behind the same `window.chromoton` API.
-
-## Bug found in the current engine
+## Bug found in the CPU engine
 
 `step()` advances by 457 through the grid. When width x height is a multiple of
 457 it revisits the same few cells: at 640x457 it reaches 640 of 292,480, and the

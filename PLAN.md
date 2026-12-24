@@ -4,7 +4,7 @@ This file tracks active and upcoming work on this project. Update it as tasks ar
 
 ## In Progress
 
-- **GPU engine exploration** (branch `explore/gpu-algorithm`) — options, measurements and a WebGL2 spike: **[docs/gpu-options.md](docs/gpu-options.md)**. Shipping engine untouched. Dropping the mating cap makes the algorithm fully parallel with near-identical results. **Next:** benchmark `spikes/gpu/index.html` on real hardware, then pick an option.
+- **GPU engine** (branch `explore/gpu-algorithm`) — the simulation now runs in WebGL2 ([chromoton-gpu.js](chromoton-gpu.js)) behind the unchanged `window.chromoton` API, for the main app and every cinema variation: no mating cap, and mates judged by the chooser's own target. Controls go up to 3840 cells and 480 fps. Design, options and measurements: **[docs/gpu-options.md](docs/gpu-options.md)**. **Next:** Sean compares the modes, including with real footage; then merge or tune. Possible follow-up: raise cinema's 10-per-second target updates.
 
 - **Hybrid variation (`src/cinema/hybrid/`)** — depth drives a configurable environment gradient, people take their own configurable target color on top. Design and rationale: **[docs/hybrid-pipeline.md](docs/hybrid-pipeline.md)**.
 

@@ -18,6 +18,7 @@ interface ChromotonAPI {
   show(container: HTMLElement): void
   hide(): void
   getPopulation(): { population: ChromotonCell[][]; xDim: number; yDim: number }
+  getDisplayedColor(x: number, y: number): Color | null
   setImageTargets(
     imageData: ImageData,
     colors: { black: Color; white: Color }

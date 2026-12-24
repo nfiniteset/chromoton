@@ -2,7 +2,11 @@ import { cn } from '../lib/utils'
 import StrategySelector from './StrategySelector'
 import SteppedSlider from './primitives/Slider'
 
-const FPS_STEPS = [5, 10, 15, 20, 25, 30]
+// Generations per second. Above the display's refresh rate the engine runs several
+// per frame.
+const FPS_STEPS = [5, 10, 15, 20, 25, 30, 60, 120, 240, 480]
+// Cells across.
+const RESOLUTION_STEPS = [160, 240, 320, 480, 640, 960, 1280, 1920, 2560, 3840]
 
 export default function AdvancedControls({
   currentStrategy,
@@ -19,10 +23,9 @@ export default function AdvancedControls({
   bare = false,
   className = '',
 }) {
-  const resolutionSteps = [160, 240, 320, 480, 640]
-  const currentStepIndex = resolutionSteps.findIndex((val) => val >= clarity)
+  const currentStepIndex = RESOLUTION_STEPS.findIndex((val) => val >= clarity)
   const stepIndex =
-    currentStepIndex === -1 ? resolutionSteps.length - 1 : currentStepIndex
+    currentStepIndex === -1 ? RESOLUTION_STEPS.length - 1 : currentStepIndex
 
   const fpsStepIndex =
     FPS_STEPS.indexOf(fps) === -1 ? 1 : FPS_STEPS.indexOf(fps)
@@ -50,9 +53,9 @@ export default function AdvancedControls({
         label="Resolution"
         value={stepIndex}
         displayValue={clarity}
-        steps={resolutionSteps}
+        steps={RESOLUTION_STEPS}
         onChange={(e) =>
-          onClarityChange(resolutionSteps[parseInt(e.target.value)])
+          onClarityChange(RESOLUTION_STEPS[parseInt(e.target.value)])
         }
       />
     </>

@@ -166,7 +166,7 @@ function CinemaApp() {
 
   useEffect(() => {
     if (window.chromoton) {
-      window.chromoton.setStepInterval(Math.round(1000 / fps))
+      window.chromoton.setStepInterval(1000 / fps)
     }
   }, [fps])
 

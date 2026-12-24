@@ -122,7 +122,7 @@ function App() {
   // Sync fps to chromoton engine whenever it changes
   useEffect(() => {
     if (window.chromoton) {
-      window.chromoton.setStepInterval(Math.round(1000 / fps))
+      window.chromoton.setStepInterval(1000 / fps)
     }
   }, [fps])
 

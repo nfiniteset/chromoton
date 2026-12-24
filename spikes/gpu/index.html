@@ -49,6 +49,7 @@
           <option selected>640x360</option>
           <option>1280x720</option>
           <option>1920x1080</option>
+          <option>3840x2160</option>
         </select>
       </label>
       <label
@@ -72,7 +73,7 @@
       <pre id="log"></pre>
     </form>
     <script type="module">
-      import { createGpuSim } from './shader.js'
+      import { createGpuSim } from '../../chromoton-gpu.js'
       import { createReference } from './reference.js'
 
       const $ = (id) => document.getElementById(id)
@@ -86,6 +87,18 @@
       const dark = rgb(13, 13, 13)
       const light = rgb(242, 242, 242)
       const targets = [rgb(230, 60, 40), rgb(20, 90, 160), rgb(240, 200, 90)]
+      // The shipped module takes separate channels, the reference takes them packed.
+      const channels = (c) => ({
+        red: c & 255,
+        green: (c >> 8) & 255,
+        blue: (c >> 16) & 255,
+      })
+      const setGlobals = (s) => s.setTargets(targets.map(channels))
+      const setDisc = (s, w, h, cx) => {
+        const data = new Uint8Array(discMap(w, h, cx).buffer)
+        s.setImage({ width: w, height: h, data })
+        s.applyImage({ colors: [dark, light].map(channels), threshold: 128 })
+      }
       let W, H, sim
       let busy = false
 
@@ -104,20 +117,20 @@
           height: H,
           seed: (Math.random() * 1e9) | 0,
         })
-        sim.setTargets(targets)
+        setGlobals(sim)
         sim.setJudge($('mine').checked ? 'mine' : 'theirs')
       }
       $('grid').onchange = reset
       $('mine').onchange = () =>
         sim.setJudge($('mine').checked ? 'mine' : 'theirs')
       $('disc').onchange = () => {
-        if (!$('disc').checked) sim.setTargetMap(null)
+        if (!$('disc').checked) sim.clearImage()
       }
       $('swap').onclick = () => {
         targets[(Math.random() * 3) | 0] = rgb(
           ...[0, 0, 0].map(() => Math.random() * 256)
         )
-        sim.setTargets(targets)
+        setGlobals(sim)
       }
 
       function benchmark() {
@@ -130,9 +143,10 @@
           [640, 360],
           [1280, 720],
           [1920, 1080],
+          [3840, 2160],
         ]) {
           const s = createGpuSim(gl, { width: w, height: h })
-          s.setTargets(targets)
+          setGlobals(s)
           s.step(5)
           s.finish()
           // Grow the batch until it is long enough to time reliably.
@@ -172,9 +186,11 @@
               judge,
             })
             gpu.setJudge(judge)
-            for (const s of [gpu, cpu]) {
-              s.setTargets(targets)
-              if (map) s.setTargetMap(discMap(w, h, 40))
+            setGlobals(gpu)
+            cpu.setTargets(targets)
+            if (map) {
+              setDisc(gpu, w, h, 40)
+              cpu.setTargetMap(discMap(w, h, 40))
             }
             for (let i = 1; i <= steps; i++) {
               gpu.step()
@@ -220,9 +236,7 @@
         if (count > 0) {
           owed -= count
           if ($('disc').checked)
-            sim.setTargetMap(
-              discMap(W, H, W * (0.5 + 0.25 * Math.sin(now / 3000)))
-            )
+            setDisc(sim, W, H, W * (0.5 + 0.25 * Math.sin(now / 3000)))
           sim.step(count)
         }
         sim.draw()
