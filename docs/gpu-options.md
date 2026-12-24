@@ -117,6 +117,17 @@ with the spike before the port:
 GPU times are batched and exclude drawing and video decoding. The CPU engine's include
 the mating cap and preparing pixels.
 
+Generations per second the finished app reached on the same machine, drawing included
+(120 Hz display, main app, about 3 seconds each):
+
+| grid      | asked for | reached |
+| --------- | --------- | ------- |
+| 240x135   | 480       | 477-480 |
+| 640x360   | 480       | 431     |
+| 1280x720  | 480       | 480     |
+| 1920x1080 | 240       | 239     |
+| 3840x2160 | 120       | 56      |
+
 ## WebGL2 or WebGPU
 
 WebGL2 for now. [WebGPU only works in secure contexts](https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API),
