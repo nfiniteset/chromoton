@@ -1,9 +1,9 @@
 # Moving the genetic algorithm to the GPU
 
-Exploration, 2026-12-24. Options 1 and 5 are now the engine on
-`explore/gpu-algorithm`, replacing the CPU one: [chromoton-gpu.js](../chromoton-gpu.js)
+Exploration, 2026-12-24. Options 1 and 5 are now the engine, replacing the CPU one: [chromoton-gpu.js](../chromoton-gpu.js)
 is the simulation and [chromoton.js](../chromoton.js) the same `window.chromoton` API
-around it. "Current engine" below means the CPU engine that is still on `master`.
+around it. "Current engine" below means that CPU engine, kept in
+[spikes/gpu/cpu-engine.js](../spikes/gpu/cpu-engine.js) for comparison.
 
 ## What stands in the way
 
@@ -130,11 +130,11 @@ Generations per second the finished app reached on the same machine, drawing inc
 
 ## WebGL2 or WebGPU
 
-WebGL2 for now. [WebGPU only works in secure contexts](https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API),
-and `deploy.js` publishes to an `http://` S3 website address. Moving to HTTPS would
-in turn block the LiDAR variation's `ws://` frames (see
-[live-lidar-input.md](live-lidar-input.md)). Because a cell fits in one texel, the
-WebGL2 version needs no compute shaders. The packing would carry over to WebGPU.
+WebGL2 for now. [WebGPU only works in secure contexts](https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API).
+`https://sdurham.net` is one, but the LiDAR variation has to be opened over `http://`
+for its `ws://` frames (see [live-lidar-input.md](live-lidar-input.md)), so it would
+lose the engine anywhere but localhost. Because a cell fits in one texel, the WebGL2
+version needs no compute shaders. The packing would carry over to WebGPU.
 
 ## How the engine works now
 

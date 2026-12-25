@@ -85,16 +85,17 @@ npm run deploy:only
 5. ⚡ Configures cache headers (immutable for assets, no-cache for HTML)
 6. ✨ Provides deployment summary
 
-**Note:** Files are deployed to the `chromoton/` directory in your bucket, not the root. Your site will be accessible at `http://your-bucket.s3-website-region.amazonaws.com/chromoton/`
+**Note:** Files are deployed to the `chromoton/` directory in your bucket, not the root. The live site is `https://sdurham.net/chromoton/`. The bucket's own website endpoint, `http://your-bucket.s3-website-region.amazonaws.com/chromoton/`, also works but is http only.
 
-## CloudFront (Optional)
+## HTTPS (CloudFront)
 
-For better performance and HTTPS, consider adding CloudFront:
+`sdurham.net` is served over https by CloudFront, which sits in front of the S3 website endpoint. `http://` and `www` requests redirect to `https://sdurham.net`. Deploying doesn't change: `npm run deploy` still uploads to S3.
 
-1. Create a CloudFront distribution
-2. Point it to your S3 bucket
-3. Configure custom domain and SSL certificate
-4. Update DNS to point to CloudFront
+- **Where it lives:** the certificate and distribution are in the CloudFormation stack `sdurham-net-https`, in `us-east-1`. DNS is in Route 53.
+- **Keep the bucket public with static website hosting on.** CloudFront reads from the website endpoint.
+- **Keep the `_…` CNAME records in Route 53.** The certificate needs them to renew.
+- **Replacing a file under the same name**, such as a cinema video, can leave the old copy cached. Rename the file or create a CloudFront invalidation for its path. Browsers that already have the old copy keep it unless the name changes.
+- **The lidar variation can't run from the https site**, because it uses a `ws://` socket. See [docs/live-lidar-input.md](docs/live-lidar-input.md) for the http addresses to use.
 
 ## Troubleshooting
 

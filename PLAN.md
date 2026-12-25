@@ -4,8 +4,6 @@ This file tracks active and upcoming work on this project. Update it as tasks ar
 
 ## In Progress
 
-- **GPU engine** (branch `explore/gpu-algorithm`) — the simulation now runs in WebGL2 ([chromoton-gpu.js](chromoton-gpu.js)) behind the unchanged `window.chromoton` API, for the main app and every cinema variation: no mating cap, and mates judged by the chooser's own target. Controls go up to 3840 cells and 480 fps. Design, options and measurements: **[docs/gpu-options.md](docs/gpu-options.md)**. **Next:** Sean compares the modes, including with real footage; then merge or tune. Possible follow-up: raise cinema's 10-per-second target updates.
-
 - **Hybrid variation (`src/cinema/hybrid/`)** — depth drives a configurable environment gradient, people take their own configurable target color on top. Design and rationale: **[docs/hybrid-pipeline.md](docs/hybrid-pipeline.md)**.
 
   **Step 1 done** — both preprocessing scripts written and verified on a 20s slice of the VOB. `preprocess-depth.py` is forked from depth-map's (which stays frozen) with `--out-width` and `--start` added; `preprocess-people.py` is new, running Mask2Former Swin-L. Verified against the contract the engine will rely on: both assets 640x360 @ 25fps with matching frame counts, the mask 99.99% within 32 of a rail after h264 (19 ambiguous px/frame, all on silhouette edges, against a threshold of 128), mean dancer coverage 27.2% with **0 of 500 frames empty** — the DETR-based segments asset had 21.3% and 6% empty. Person pixels read +47.4 luma nearer than the frame median, confirming the two videos are in register. Caught in passing: PIL's `mode="F"` reads float32, so downscaling the float64 array the depth EMAs produce yields all-NaN — the cast is load-bearing and commented as such.
@@ -97,6 +95,10 @@ _(none)_
 
 ## Done
 
+- **GPU engine** — the simulation runs in WebGL2 ([chromoton-gpu.js](chromoton-gpu.js)) behind the unchanged `window.chromoton` API, for the main app and every cinema variation; controls go up to 3840 cells and 480 fps. Design and measurements: [docs/gpu-options.md](docs/gpu-options.md). Not yet checked against real cinema footage.
+
+- **sdurham.net is served over https** — CloudFront now sits in front of the S3 website (see DEPLOYMENT.md). The lidar variation has to be opened from an http address instead; docs/live-lidar-input.md lists them.
+
 - **2026-08-forsythe: retuned cinema defaults** — `DEFAULT_AUTO_THRESHOLD_TARGET_PERCENT` 20→30, `DEFAULT_AUTO_DIM_TARGET_PERCENT` 80→38, `DEFAULT_CLARITY` 320→480 in `CinemaApp.jsx`; playback speed (0.25x) and frame rate (15fps) were already at the requested values. Verified in-browser with localStorage cleared for this variant.
 
 - **2026-09: auto threshold/auto dim off by default** — `DEFAULT_AUTO_THRESHOLD` and `DEFAULT_AUTO_DIM_WHITE` both true→false in `CinemaApp.jsx`, so this variant starts in plain manual-threshold mode (matches it still using the August placeholder video/tuning). Verified in-browser with localStorage cleared for this variant.
@@ -136,3 +138,5 @@ _(none)_
 - **3D-derived intermediate video as the sim source** — instead of feeding the sim footage directly, analyse it (depth, segmentation, pose) and render an intermediate video whose channels carry _meaning_ rather than photographic luma, then drive target colors from that. Full write-up, including why it also fixes the convergence problem the motion-detection experiment hit, the per-tier stability requirements, and the licensing table that gates the whole ladder: **[docs/3d-source-tiers.md](docs/3d-source-tiers.md)**.
 
   Tier 0 (depth) and Tier 1 (per-pixel semantics) are built — see the two variations above. Tier 2 (posed 3D bodies → Blender render passes, or a live Three.js scene through `fromCanvas()`) is not started; its payoff is authorship (camera, retiming, recasting), not fidelity, and whether it's open at all depends on whether the event counts as commercial.
+
+- **Cinema target updates** — each variation's hook still caps them at 10 per second (`MIN_APPLY_INTERVAL_MS = 100`), a limit chosen for the CPU engine. The GPU engine can take more, if motion looks laggy.

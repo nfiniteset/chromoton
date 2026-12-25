@@ -291,12 +291,17 @@ Still ahead:
   surprises, and no audience contention.
 - **Keep the screen awake** (`isIdleTimerDisabled`) — a suspended app stops
   producing frames.
-- **Serve the page over plain http.** The deploy target is an S3 website
-  endpoint, which is http-only, so `ws://` works from it today. Putting the
-  site behind CloudFront (i.e. https) would make every frame socket a
-  mixed-content block, with no localhost exemption for WebSockets. If the
-  site ever moves to https, this variation needs `wss://` and a certificate
-  on the phone — a real cost, worth knowing before rather than after.
+- **Open the page over plain http, not from `https://sdurham.net`.** The
+  site is served over https through CloudFront, and an https page can't open
+  a `ws://` socket to the phone: browsers block it as mixed content. Don't
+  count on an exemption for localhost either. Use one of these instead:
+  - the S3 website endpoint, which is still http:
+    `http://sdurham.net.s3-website-us-west-1.amazonaws.com/chromoton/cinema/lidar/`
+  - the local dev server (`npm run dev`)
+
+  Chrome may ask before opening an http page, so check this on the show
+  machine ahead of time. Making the https site work would take `wss://` and
+  a trusted certificate on the phone.
 
 ## Open questions
 
