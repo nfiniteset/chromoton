@@ -43,11 +43,11 @@ const FAST_STEP_FRAMES = 30
 // between each useLocalStorage() call below and the panel's Reset button —
 // so "reset to defaults" can never drift from what a fresh session actually
 // starts with.
-const DEFAULT_CLARITY = 320
-const DEFAULT_FPS = 15
+const DEFAULT_CLARITY = 640
+const DEFAULT_FPS = 60
 const DEFAULT_MONOCHROME = false
 const DEFAULT_SOUND_ENABLED = false
-const DEFAULT_PLAYBACK_RATE = 0.25
+const DEFAULT_PLAYBACK_RATE = 1
 const DEFAULT_THRESHOLD = 35
 const DEFAULT_AUTO_THRESHOLD = false
 const DEFAULT_AUTO_THRESHOLD_TARGET_PERCENT = 20

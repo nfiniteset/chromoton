@@ -95,6 +95,8 @@ _(none)_
 
 ## Done
 
+- **Renamed three cinema variations** — menu labels and page titles only: `2026-08-forsythe` is now "2026-08 — Brightness", `hybrid` is "2026-12 — Depth and person detection", `2026-09` is "2027-02 — Motion". Folders, URLs and settings keys keep their old names. Motion's defaults are now 1x playback, 60 fps, resolution 640.
+
 - **GPU engine** — the simulation runs in WebGL2 ([chromoton-gpu.js](chromoton-gpu.js)) behind the unchanged `window.chromoton` API, for the main app and every cinema variation; controls go up to 3840 cells and 480 fps. Design and measurements: [docs/gpu-options.md](docs/gpu-options.md). Not yet checked against real cinema footage.
 
 - **sdurham.net is served over https** — CloudFront now sits in front of the S3 website (see DEPLOYMENT.md). The lidar variation has to be opened from an http address instead; docs/live-lidar-input.md lists them.

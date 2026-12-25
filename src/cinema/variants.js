@@ -12,12 +12,16 @@ export const VARIANTS = [
   { id: 'main', label: 'Chromoton', path: '' },
   {
     id: '2026-08-forsythe',
-    label: '2026-08 — Forsythe',
+    label: '2026-08 — Brightness',
     path: 'cinema/2026-08-forsythe/',
   },
-  { id: '2026-09', label: '2026-09', path: 'cinema/2026-09/' },
+  { id: '2026-09', label: '2027-02 — Motion', path: 'cinema/2026-09/' },
   { id: 'depth-map', label: 'Depth map', path: 'cinema/depth-map/' },
   { id: 'segments', label: 'Segments', path: 'cinema/segments/' },
-  { id: 'hybrid', label: 'Hybrid', path: 'cinema/hybrid/' },
+  {
+    id: 'hybrid',
+    label: '2026-12 — Depth and person detection',
+    path: 'cinema/hybrid/',
+  },
   { id: 'lidar', label: 'LiDAR (live)', path: 'cinema/lidar/' },
 ]
