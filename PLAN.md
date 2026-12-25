@@ -95,6 +95,8 @@ _(none)_
 
 ## Done
 
+- **sdurham.net is served over https** — CloudFront now sits in front of the S3 website (see DEPLOYMENT.md). The lidar variation has to be opened from an http address instead; docs/live-lidar-input.md lists them.
+
 - **2026-08-forsythe: retuned cinema defaults** — `DEFAULT_AUTO_THRESHOLD_TARGET_PERCENT` 20→30, `DEFAULT_AUTO_DIM_TARGET_PERCENT` 80→38, `DEFAULT_CLARITY` 320→480 in `CinemaApp.jsx`; playback speed (0.25x) and frame rate (15fps) were already at the requested values. Verified in-browser with localStorage cleared for this variant.
 
 - **2026-09: auto threshold/auto dim off by default** — `DEFAULT_AUTO_THRESHOLD` and `DEFAULT_AUTO_DIM_WHITE` both true→false in `CinemaApp.jsx`, so this variant starts in plain manual-threshold mode (matches it still using the August placeholder video/tuning). Verified in-browser with localStorage cleared for this variant.
